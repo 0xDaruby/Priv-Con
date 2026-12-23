@@ -80,7 +80,9 @@ Used ECC security review and Python testing guidance, local Python and frontend 
 
 Regression coverage in backend/tests/test_pdf_compatibility.py, test_pdf_provenance.py, test_office_chart_compatibility.py and frontend/tests/errors.test.mjs. Frontend lint, typecheck and 35 tests passed. Scoped Ruff checks passed. Backend suite had 302 passes and one installed LibreOffice timeout at 60 seconds. After adding a cumulative name-tree inspection bound, all 47 focused PDF compatibility and provenance tests passed.
 
-The LibreOffice test passed on its focused retry in 51.82 seconds. Startup remains close to the existing timeout. Next action is to monitor this on subsequent Office conversions. Changes are local pending publication.
+The LibreOffice test passed on its focused retry in 51.82 seconds. Startup remains close to the existing timeout. Next action is to monitor this on subsequent Office conversions.
+
+The owner requested publication of all updates. Used the ECC Git workflow and local Git to fetch main, check the 15 staged paths and scan additions for private file references and common credential patterns. The scan had no matches and the staged whitespace check passed. GitHub accepted commit `eaa200bb5513127d5b1634d67fd682e260a22927` on main and the working tree was clean. No additional application tests were run during publication.
 
 ### 2026-11-08 - Publish accumulated project updates
 
