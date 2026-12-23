@@ -9,9 +9,11 @@ from xml.etree import ElementTree
 from PIL import Image, UnidentifiedImageError
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
+from pypdf.generic import NullObject
 
 from app.config import settings
 from app.core.exceptions import ValidationError
+from app.core.pdf_provenance import c2pa_payload_objects
 from app.core.pptx_chart_data import (
     CHART_WORKBOOK_PATH,
     write_pptx_without_chart_workbooks,
@@ -123,7 +125,7 @@ def validate_extension(filename: str, tool_key: str) -> None:
 def validate_office_structure(
     file_path: Path, tool_key: str, *, chart_safe_copy: Path | None = None
 ) -> Path | None:
-    """Validate an Office package, optionally writing a workbook-free PPTX copy."""
+    """Validate an Office package and optionally prepare cached charts for conversion."""
     if not zipfile.is_zipfile(file_path):
         _raise_invalid_office_document()
 
@@ -150,8 +152,10 @@ def validate_office_structure(
             workbooks = {
                 entry.filename
                 for entry in entries
-                if tool_key == "pptx"
-                and chart_safe_copy is not None
+                if chart_safe_copy is not None
+                and entry.filename.startswith(
+                    f"{expected_path.split('/', 1)[0]}/embeddings/"
+                )
                 and CHART_WORKBOOK_PATH.fullmatch(entry.filename)
             }
             _validate_archive_metadata(entries, chart_workbooks=workbooks)
@@ -186,7 +190,7 @@ def validate_office_structure(
 
             if workbooks and chart_safe_copy is not None:
                 write_pptx_without_chart_workbooks(
-                    archive, entries, workbooks, chart_safe_copy
+                    archive, entries, workbooks, chart_safe_copy, tool_key=tool_key
                 )
                 return chart_safe_copy
     except ValidationError:
@@ -218,7 +222,7 @@ def validate_pdf_extension(filename: str) -> None:
         )
 
 
-def validate_pdf_structure(file_path: Path) -> int:
+def validate_pdf_structure(file_path: Path, *, allow_provenance: bool = False) -> int:
     """Confirm that an uploaded PDF is readable, unencrypted, and non-empty."""
     try:
         with file_path.open("rb") as uploaded_file:
@@ -258,7 +262,7 @@ def validate_pdf_structure(file_path: Path) -> int:
                 _ = page.mediabox.width
                 _ = page.mediabox.height
 
-            _validate_pdf_active_content(reader)
+            _validate_pdf_active_content(reader, allow_provenance=allow_provenance)
 
             return page_count
         finally:
@@ -584,7 +588,9 @@ def _read_archive_entry(archive: zipfile.ZipFile, part_name: str) -> bytes:
     return bytes(content)
 
 
-def _validate_pdf_active_content(reader: PdfReader) -> None:
+def _validate_pdf_active_content(
+    reader: PdfReader, *, allow_provenance: bool = False
+) -> None:
     """Reject PDF features that can execute code or carry embedded payloads."""
     root = _resolve_pdf_object(reader.trailer.get("/Root"))
 
@@ -593,10 +599,29 @@ def _validate_pdf_active_content(reader: PdfReader) -> None:
 
     names = _resolve_pdf_object(root.get("/Names"))
 
-    if hasattr(names, "get") and (
-        names.get("/JavaScript") is not None or names.get("/EmbeddedFiles") is not None
-    ):
-        _raise_unsafe_pdf()
+    manifest_ids: set[int] = set()
+    if hasattr(names, "get"):
+        for tree_name in ("/JavaScript", "/EmbeddedFiles"):
+            manifest_ids.update(
+                _validate_pdf_name_tree(
+                    names.get(tree_name),
+                    allow_provenance=allow_provenance and tree_name == "/EmbeddedFiles",
+                )
+            )
+
+    associated = _resolve_pdf_object(root.get("/AF"))
+    if associated is not None and not isinstance(associated, NullObject):
+        if not isinstance(associated, (list, tuple)):
+            raise ValidationError(
+                "corrupted_file", "The PDF contains invalid associated-file metadata."
+            )
+        if len(associated) > 1_000:
+            _raise_pdf_inspection_limit()
+        if associated and (
+            not allow_provenance
+            or {id(_resolve_pdf_object(item)) for item in associated} != manifest_ids
+        ):
+            _raise_unsafe_pdf()
 
     if _contains_dangerous_pdf_action(root.get("/OpenAction")):
         _raise_unsafe_pdf()
@@ -634,6 +659,65 @@ def _validate_pdf_active_content(reader: PdfReader) -> None:
                 _raise_unsafe_pdf()
 
 
+def _validate_pdf_name_tree(
+    value: object, *, allow_provenance: bool = False
+) -> set[int]:
+    """Allow empty trees and identify manifests eligible for removal."""
+    pending = [value]
+    visited: set[int] = set()
+    manifests: set[int] = set()
+    max_nodes = 1_000
+    name_items = 0
+
+    while pending:
+        node = _resolve_pdf_object(pending.pop())
+        if node is None or isinstance(node, NullObject):
+            continue
+        if (
+            not isinstance(node, dict)
+            or id(node) in visited
+            or any(str(key) not in {"/Names", "/Kids", "/Limits"} for key in node)
+        ):
+            raise ValidationError(
+                "corrupted_file", "The PDF contains invalid name-tree metadata."
+            )
+        visited.add(id(node))
+        if len(visited) > max_nodes:
+            _raise_pdf_inspection_limit()
+
+        for key in ("/Names", "/Kids"):
+            entries = _resolve_pdf_object(node.get(key))
+            if entries is None or isinstance(entries, NullObject):
+                continue
+            if not isinstance(entries, (list, tuple)):
+                raise ValidationError(
+                    "corrupted_file", "The PDF contains invalid name-tree metadata."
+                )
+            if key == "/Names":
+                if entries:
+                    if not allow_provenance:
+                        _raise_unsafe_pdf()
+                    name_items += len(entries)
+                    if name_items > max_nodes:
+                        _raise_pdf_inspection_limit()
+                    if len(entries) % 2 or any(
+                        not isinstance(name, str) for name in entries[::2]
+                    ):
+                        raise ValidationError(
+                            "corrupted_file",
+                            "The PDF contains invalid name-tree metadata.",
+                        )
+                    for entry in entries[1::2]:
+                        payloads = c2pa_payload_objects(_resolve_pdf_object(entry))
+                        manifests.add(id(payloads[0]))
+            else:
+                if len(entries) + len(pending) + len(visited) > max_nodes:
+                    _raise_pdf_inspection_limit()
+                pending.extend(entries)
+
+    return manifests
+
+
 def _contains_dangerous_pdf_action(
     value: object,
     *,
@@ -656,7 +740,7 @@ def _contains_dangerous_pdf_action(
         visited.add(object_id)
 
         if len(visited) > max_nodes:
-            return True
+            _raise_pdf_inspection_limit()
 
         get_value = getattr(current, "get", None)
         get_items = getattr(current, "items", None)
@@ -681,9 +765,18 @@ def _contains_dangerous_pdf_action(
                 if str(key) in _PDF_ACTION_CHILD_KEYS:
                     pending.append(child)
         elif isinstance(current, (list, tuple)):
+            if len(current) + len(pending) + len(visited) > max_nodes:
+                _raise_pdf_inspection_limit()
             pending.extend(current)
 
     return False
+
+
+def _raise_pdf_inspection_limit() -> None:
+    raise ValidationError(
+        "inspection_limit_exceeded",
+        "The PDF has too many interactive objects to inspect safely. Try a simpler export.",
+    )
 
 
 def _resolve_pdf_object(value: object) -> object:

@@ -6,7 +6,8 @@ import logging
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from contextlib import ExitStack
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -27,6 +28,7 @@ from app.core.validators import (
 from app.services import libreoffice_service
 from app.services.cleanup_service import cleanup_now
 from app.services.image_service import images_to_pdf
+from app.services.pdf_input_service import validated_pdf_input
 from app.services.pdf_merge_service import merge_pdfs
 from app.services.pdf_overlay_options import PageNumberOptions, WatermarkOptions
 from app.services.pdf_page_numbers_service import add_page_numbers
@@ -339,6 +341,8 @@ class JobManager:
             self._fail(job_id, "internal_error", "The conversion could not start.")
             return
 
+        original_paths = spec.input_paths
+        preparation = ExitStack()
         try:
             self._set_stage(
                 job_id,
@@ -347,6 +351,16 @@ class JobManager:
                 message="Checking the selected files locally.",
             )
             self._check_cancelled(job_id)
+
+            if spec.tool.startswith("pdf-"):
+                prepared_paths = list(original_paths)
+                indices = range(len(prepared_paths)) if spec.tool == "pdf-merge" else range(1)
+                for index in indices:
+                    prepared_paths[index] = preparation.enter_context(validated_pdf_input(
+                        original_paths[index],
+                        cancellation_check=lambda: self._check_cancelled(job_id),
+                    ))
+                spec = replace(spec, input_paths=tuple(prepared_paths))
 
             if spec.tool == "pdf-to-docx":
                 output_path, media_type, download_name = self._run_pdf_to_word(
@@ -388,7 +402,8 @@ class JobManager:
                 )
 
             self._check_cancelled(job_id)
-            cleanup_now(spec.input_paths)
+            preparation.close()
+            cleanup_now(original_paths)
 
             with self._lock:
                 record = self._required_record(job_id)
@@ -412,7 +427,7 @@ class JobManager:
                 status="success",
             )
         except JobCancelled:
-            cleanup_targets = [*spec.input_paths]
+            cleanup_targets = [*original_paths]
 
             if output_path is not None:
                 cleanup_targets.append(output_path.parent)
@@ -432,20 +447,22 @@ class JobManager:
             )
         except PrivConError as exc:
             if output_path is not None:
-                cleanup_now([*spec.input_paths, output_path.parent])
+                cleanup_now([*original_paths, output_path.parent])
             else:
-                cleanup_now(spec.input_paths)
+                cleanup_now(original_paths)
             self._fail(job_id, exc.code, exc.message)
         except Exception:  # noqa: BLE001 - job boundary normalizes internals.
             if output_path is not None:
-                cleanup_now([*spec.input_paths, output_path.parent])
+                cleanup_now([*original_paths, output_path.parent])
             else:
-                cleanup_now(spec.input_paths)
+                cleanup_now(original_paths)
             self._fail(
                 job_id,
                 "file_processing_failed",
                 "The selected files could not be processed.",
             )
+        finally:
+            preparation.close()
 
     def _run_pdf_utility(self, job_id: str, spec: JobSpec) -> tuple[Path, str, str]:
         input_path = spec.input_paths[0]

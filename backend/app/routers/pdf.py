@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Sequence
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Annotated
 
@@ -29,6 +30,7 @@ from app.services.cleanup_service import (
     cleanup_now,
     mark_active_paths,
 )
+from app.services.pdf_input_service import validated_pdf_input
 from app.services.pdf_merge_service import MergeError, merge_pdfs
 from app.services.pdf_overlay_options import (
     PageNumberOptions,
@@ -85,17 +87,17 @@ def _single_pdf_tool(
         )
         mark_active_paths([saved_path])
         enforce_total_upload_size(saved_path.stat().st_size)
-        validate_pdf_structure(saved_path)
-        if isinstance(options, RotateOptions):
-            output_path = rotate_pdf(saved_path, options)
-            media_type = "application/pdf"
-            stem = Path(sanitize_filename(filename)).stem.strip(".")[:100] or "document"
-            download_name = f"{stem}_rotated.pdf"
-        else:
-            result = pdf_to_jpeg(saved_path, filename, options)
-            output_path = result.path
-            media_type = result.media_type
-            download_name = result.download_name
+        with validated_pdf_input(saved_path) as prepared_path:
+            if isinstance(options, RotateOptions):
+                output_path = rotate_pdf(prepared_path, options)
+                media_type = "application/pdf"
+                stem = Path(sanitize_filename(filename)).stem.strip(".")[:100] or "document"
+                download_name = f"{stem}_rotated.pdf"
+            else:
+                result = pdf_to_jpeg(prepared_path, filename, options)
+                output_path = result.path
+                media_type = result.media_type
+                download_name = result.download_name
     except PrivConError as exc:
         _cleanup_after_failure([saved_path] if saved_path else [], output_path)
         log_job_event(logger, tool=tool, job_id=job_id, status="failure")
@@ -177,16 +179,17 @@ def _overlay_pdf_tool(
             mark_active_paths([path])
             total_bytes += path.stat().st_size
             enforce_total_upload_size(total_bytes)
-        if isinstance(options, WatermarkOptions):
-            output = watermark_pdf(
-                saved_paths[0],
-                options,
-                saved_paths[1] if len(saved_paths) == 2 else None,
-            )
-            suffix = "watermarked"
-        else:
-            output = add_page_numbers(saved_paths[0], options)
-            suffix = "numbered"
+        with validated_pdf_input(saved_paths[0]) as prepared_path:
+            if isinstance(options, WatermarkOptions):
+                output = watermark_pdf(
+                    prepared_path,
+                    options,
+                    saved_paths[1] if len(saved_paths) == 2 else None,
+                )
+                suffix = "watermarked"
+            else:
+                output = add_page_numbers(prepared_path, options)
+                suffix = "numbered"
         stem = (
             Path(sanitize_filename(files[0].filename or "document")).stem.strip(".")[
                 :100
@@ -287,6 +290,8 @@ def merge_pdf_endpoint(
     output_path: Path | None = None
     total_upload_bytes = 0
     total_pages = 0
+    preparation = ExitStack()
+    prepared_paths: list[Path] = []
 
     try:
         # Multipart order is the requested merge order.
@@ -305,7 +310,9 @@ def merge_pdf_endpoint(
             mark_active_paths([path])
             total_upload_bytes += path.stat().st_size
             enforce_total_upload_size(total_upload_bytes)
-            total_pages += validate_pdf_structure(path)
+            prepared_path = preparation.enter_context(validated_pdf_input(path))
+            prepared_paths.append(prepared_path)
+            total_pages += validate_pdf_structure(prepared_path)
 
             if total_pages > settings.max_pdf_pages_per_job:
                 raise ValidationError(
@@ -316,12 +323,12 @@ def merge_pdf_endpoint(
                     ),
                 )
 
-        output_path = merge_pdfs(saved_paths)
+        output_path = merge_pdfs(prepared_paths)
     except ValidationError as exc:
         _cleanup_after_failure(saved_paths, output_path)
         log_job_event(logger, tool="pdf-merge", job_id=job_id, status="failure")
         return _error_response(400, exc)
-    except MergeError as exc:
+    except PrivConError as exc:
         _cleanup_after_failure(saved_paths, output_path)
         log_job_event(logger, tool="pdf-merge", job_id=job_id, status="failure")
         return _error_response(422, exc)
@@ -335,6 +342,9 @@ def merge_pdf_endpoint(
                 message="The uploaded files could not be processed.",
             ),
         )
+
+    finally:
+        preparation.close()
 
     if output_path is None:
         _cleanup_after_failure(saved_paths, output_path)
@@ -400,14 +410,13 @@ def split_pdf_endpoint(
         )
         mark_active_paths([saved_path])
         enforce_total_upload_size(saved_path.stat().st_size)
-        validate_pdf_structure(saved_path)
-
-        result = split_pdf(
-            input_path=saved_path,
-            original_filename=original_filename,
-            mode=selected_mode,
-            ranges=ranges,
-        )
+        with validated_pdf_input(saved_path) as prepared_path:
+            result = split_pdf(
+                input_path=prepared_path,
+                original_filename=original_filename,
+                mode=selected_mode,
+                ranges=ranges,
+            )
         output_path = result.path
     except ValidationError as exc:
         _cleanup_after_failure(
@@ -416,7 +425,7 @@ def split_pdf_endpoint(
         )
         log_job_event(logger, tool="pdf-split", job_id=job_id, status="failure")
         return _error_response(400, exc)
-    except SplitError as exc:
+    except PrivConError as exc:
         _cleanup_after_failure(
             [saved_path] if saved_path is not None else [],
             output_path,

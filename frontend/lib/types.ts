@@ -97,6 +97,7 @@ export type ApiErrorCode =
   | "output_too_large"
   | "too_many_pages"
   | "unsafe_document_content"
+  | "inspection_limit_exceeded"
   | "invalid_split_mode"
   | "invalid_conversion_mode"
   | "invalid_page_ranges"

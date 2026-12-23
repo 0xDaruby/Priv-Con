@@ -38,12 +38,7 @@ from app.services.cleanup_service import cleanup_now, mark_active_paths
 @contextmanager
 def validated_office_input(input_path: Path, tool_key: str) -> Iterator[Path]:
     """Prepare a validated input and clean up any conversion-only copy."""
-    if tool_key != "pptx":
-        validate_office_structure(input_path, tool_key)
-        yield input_path
-        return
-
-    prepared_path = settings.upload_temp_dir / f"{new_job_id()}.pptx"
+    prepared_path = settings.upload_temp_dir / f"{new_job_id()}.{tool_key}"
     mark_active_paths([prepared_path])
     try:
         copy = validate_office_structure(input_path, tool_key, chart_safe_copy=prepared_path)

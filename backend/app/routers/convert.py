@@ -15,7 +15,6 @@ from app.core.security import LimitedUploadRoute
 from app.core.validators import (
     validate_extension,
     validate_pdf_extension,
-    validate_pdf_structure,
 )
 from app.models.schemas import ErrorResponse
 from app.services import libreoffice_service
@@ -24,6 +23,7 @@ from app.services.cleanup_service import (
     cleanup_now,
     mark_active_paths,
 )
+from app.services.pdf_input_service import validated_pdf_input
 from app.services.pdf_to_word_service import pdf_to_docx, validate_pdf_to_word_mode
 
 router = APIRouter(
@@ -167,9 +167,9 @@ def _handle_pdf_to_word_conversion(
             max_size_bytes=settings.max_upload_size_mb * 1024 * 1024,
         )
         mark_active_paths([input_path])
-        validate_pdf_structure(input_path)
         selected_mode = validate_pdf_to_word_mode(mode)
-        output_path = pdf_to_docx(input_path, job_id, mode=selected_mode)
+        with validated_pdf_input(input_path) as prepared_path:
+            output_path = pdf_to_docx(prepared_path, job_id, mode=selected_mode)
     except ValidationError as exc:
         cleanup_now([input_path] if input_path is not None else [])
         log_job_event(logger, tool=tool_name, job_id=job_id, status="failure")

@@ -20,6 +20,8 @@ const ERROR_MESSAGES: Readonly<Partial<Record<ApiErrorCode, string>>> = {
   too_many_pages: "This PDF has more pages than PrivCon can process at once.",
   unsafe_document_content:
     "This file contains content PrivCon can't safely process, such as scripts, linked resources, or embedded objects.",
+  inspection_limit_exceeded:
+    "This PDF is too complex to inspect safely. Try exporting a simpler copy.",
   invalid_split_mode: "Please choose a valid split option.",
   invalid_conversion_mode:
     "Choose Editable Word or Preserve Appearance and try again.",

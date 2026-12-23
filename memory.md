@@ -1,6 +1,6 @@
 # PrivCon project memory
 
-Last updated: 2026-11-08.
+Last updated: 2026-12-23.
 Purpose: project-local continuity, created at David's explicit request. This is not a replacement for source inspection, tests, the PRD or setup roadmap. Do not store secrets or document contents here.
 
 ## Read-first rules
@@ -71,6 +71,16 @@ Latest backend/PDF_TO_WORD_ENGINE.md and LICENSING.md resolve license selection 
 - Do not infer that Docker success or historical web tests prove desktop installation works.
 
 ## Session log
+
+### 2026-12-23 - Compatibility for generated PDFs and Office charts
+
+The reported PDF-to-Word rejection came from an embedded C2PA provenance manifest. The shared validators and new backend/app/core/pdf_provenance.py and services/pdf_input_service.py now recognize limited static manifest structures for omission only. Direct convert/pdf routes and job_service use a private temporary copy, check for shared references, revalidate and clean up. No manifest authentication or creator exemptions. Signed PDFs requiring rewrite, scripts and ordinary attachments remain blocked. Empty optional name trees pass. Inspection limits now have a separate message in frontend/lib/errors.ts and types.ts. The chart handling in pptx_chart_data.py, validators.py and libreoffice_service.py now covers cached charts in DOCX, XLSX and PPTX with Unicode workbook filenames.
+
+Used ECC security review and Python testing guidance, local Python and frontend tooling, and code, Python, security and TypeScript review. Final independent security recheck was unavailable due to a credit limit. Manual review and negative tests covered aliases, malformed metadata, active content, size limits and cleanup. No private fixtures were added. The supplied PDF produced Word documents locally in both modes and via an editable background job. The prepared two-page PDF matched the original text and rendered pixels, the original hash stayed unchanged and temporary directories emptied.
+
+Regression coverage in backend/tests/test_pdf_compatibility.py, test_pdf_provenance.py, test_office_chart_compatibility.py and frontend/tests/errors.test.mjs. Frontend lint, typecheck and 35 tests passed. Scoped Ruff checks passed. Backend suite had 302 passes and one installed LibreOffice timeout at 60 seconds. After adding a cumulative name-tree inspection bound, all 47 focused PDF compatibility and provenance tests passed.
+
+The LibreOffice test passed on its focused retry in 51.82 seconds. Startup remains close to the existing timeout. Next action is to monitor this on subsequent Office conversions. Changes are local pending publication.
 
 ### 2026-11-08 - Publish accumulated project updates
 

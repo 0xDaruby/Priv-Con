@@ -1,4 +1,4 @@
-"""Remove chart workbooks from a validated PowerPoint package before rendering."""
+"""Remove chart workbooks from a validated Office package before rendering."""
 
 import posixpath
 import re
@@ -13,8 +13,9 @@ from lxml import etree
 from app.core.exceptions import ConversionError, ValidationError
 from app.core.file_utils import private_binary_writer
 
-CHART_WORKBOOK_PATH = re.compile(r"ppt/embeddings/[A-Za-z0-9_. -]+\.(?i:xlsx)")
-_CHART_RELS_PATH = re.compile(r"ppt/charts/_rels/([A-Za-z0-9_.-]+\.xml)\.rels")
+CHART_WORKBOOK_PATH = re.compile(r"(?:word|ppt|xl)/embeddings/[^/\\]+\.(?i:xlsx)")
+_CHART_RELS_PATH = re.compile(r"(word|ppt|xl)/charts/_rels/([^/\\]+\.xml)\.rels")
+_OFFICE_PACKAGE_PREFIXES = {"docx": "word", "pptx": "ppt", "xlsx": "xl"}
 _CHART_NS = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 _OFFICE_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _PACKAGE_REL_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
@@ -30,9 +31,15 @@ _MAX_REWRITTEN_CHART_BYTES = 32 * 1024 * 1024
 
 
 def write_pptx_without_chart_workbooks(
-    archive: ZipFile, entries: list[ZipInfo], workbooks: set[str], output_path: Path
+    archive: ZipFile,
+    entries: list[ZipInfo],
+    workbooks: set[str],
+    output_path: Path,
+    *,
+    tool_key: str = "pptx",
 ) -> None:
     """Write a local copy using cached chart data and omitting workbook bytes."""
+    package_prefix = _OFFICE_PACKAGE_PREFIXES[tool_key]
     rewritten: dict[str, bytes] = {}
     rewritten_chart_bytes = 0
     referenced: set[str] = set()
@@ -63,6 +70,7 @@ def write_pptx_without_chart_workbooks(
             relationship_id = relationship.get("Id")
             if (
                 not chart_match
+                or chart_match[1] != package_prefix
                 or relationship.tag != f"{_PACKAGE_REL_NS}Relationship"
                 or relationship_type != f"{_OFFICE_REL_NS}/package"
                 or relationship.get("TargetMode", "Internal").casefold() != "internal"
@@ -71,7 +79,7 @@ def write_pptx_without_chart_workbooks(
             ):
                 _reject_workbook()
 
-            chart_path = f"ppt/charts/{chart_match[1]}"
+            chart_path = f"{package_prefix}/charts/{chart_match[2]}"
             if chart_path not in part_names or chart_path in rewritten:
                 _reject_workbook()
 
@@ -118,7 +126,7 @@ def write_pptx_without_chart_workbooks(
     except OSError as exc:
         raise ConversionError(
             "file_processing_failed",
-            "PrivCon could not prepare a temporary PowerPoint copy.",
+            "PrivCon could not prepare a temporary Office document copy.",
         ) from exc
 
 
@@ -137,7 +145,7 @@ def _parse_part(archive: ZipFile, name: str) -> etree._Element:
             return etree.parse(part, parser).getroot()
     except etree.XMLSyntaxError as exc:
         raise ValidationError(
-            "corrupted_file", "The PowerPoint file contains malformed chart metadata."
+            "corrupted_file", "The Office file contains malformed chart metadata."
         ) from exc
 
 
@@ -176,11 +184,11 @@ def _remove_workbook_reference(chart: etree._Element, relationship_id: str) -> N
 def _reject_workbook() -> NoReturn:
     raise ValidationError(
         "unsafe_document_content",
-        "PrivCon can only convert PowerPoint chart workbooks using saved chart values.",
+        "PrivCon can only convert Office chart workbooks using saved chart values.",
     )
 
 
 def _reject_oversized_metadata() -> NoReturn:
     raise ValidationError(
-        "oversized_file", "The PowerPoint chart metadata is too large to process."
+        "oversized_file", "The Office chart metadata is too large to process."
     )
